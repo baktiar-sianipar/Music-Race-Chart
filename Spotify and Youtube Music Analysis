@@ -1,0 +1,105 @@
+import pandas as pd
+import json
+import os
+from google.colab import drive
+from google.colab import files
+
+# Mount Google Drive to access your data files
+drive.mount('/content/drive')
+
+# 1. Define File Paths
+spotify_paths = [
+    '/content/drive/MyDrive/Data Spotify/Music2025-Data/Spotify Account Data/StreamingHistory_music_0.json',
+    '/content/drive/MyDrive/Data Spotify/Music2025-Data/Spotify Account Data/StreamingHistory_music_1.json',
+    '/content/drive/MyDrive/Data Spotify/Music2025-Data/Spotify Account Data/StreamingHistory_music_2.json'
+]
+
+ytm_paths = [
+    '/content/drive/MyDrive/Data Spotify/Music2025-Data/Takeout/YouTube dan YouTube Music/histori/histori-tontonan.json',
+    '/content/drive/MyDrive/Data Spotify/Music2025-Data/Takeout/YouTube and YouTube Music Utama/history/watch-history.json'
+]
+
+# 2. Load Spotify Data
+list_spotify = []
+for path in spotify_paths:
+    with open(path, 'r', encoding='utf-8') as f:
+        list_spotify.extend(json.load(f))
+
+df_spotify_raw = pd.DataFrame(list_spotify)
+print(f"Successfully loaded {len(df_spotify_raw)} Spotify records.")
+
+# Process YouTube Music Linear-style
+ytm_cleaned_list = []
+
+for path in ytm_paths:
+    with open(path, 'r', encoding='utf-8') as f:
+        raw_data = json.load(f)
+        
+        for entry in raw_data:
+            # Check if entry is from YouTube Music and contains artist info (subtitles)
+            header = entry.get('header', '')
+            if header in ['YouTube Music', 'YouTube Musik'] and 'subtitles' in entry:
+                ytm_cleaned_list.append({
+                    'time': entry.get('time'),
+                    'artist': entry['subtitles'][0]['name'].replace(' - Topic', ''),
+                    'track': entry['title'].replace('Watched ', '').replace('Menonton ', '')
+                })
+
+df_ytm_raw = pd.DataFrame(ytm_cleaned_list)
+
+# Rename Spotify columns to match our standard
+df_spotify_final = df_spotify_raw.rename(columns={
+    'endTime': 'time',
+    'artistName': 'artist',
+    'trackName': 'track'
+})[['time', 'artist', 'track']]
+
+print(f"Successfully processed {len(df_ytm_raw)} YouTube Music records.")
+
+# 1. Merge all tables
+df_combined = pd.concat([df_spotify_final, df_ytm_raw], ignore_index=True)
+
+# 2. Convert time to Datetime format (Handling mixed formats like ISO 8601)
+df_combined['time'] = pd.to_datetime(df_combined['time'], format='mixed', utc=True)
+
+# 3. Drop any rows where time conversion failed
+df_combined = df_combined.dropna(subset=['time'])
+
+# 4. Filter: Keep only the year 2025
+df_2025 = df_combined[df_combined['time'].dt.year == 2025].copy()
+
+# 5. Create a combined display name for visualization
+df_2025['track_full'] = df_2025['track'] + " (" + df_2025['artist'] + ")"
+
+print(f"Total 2025 records combined: {len(df_2025)}")
+
+# Group dates by week (Starting on Saturdays to match your original logic)
+df_2025['week'] = df_2025['time'].dt.to_period('W-SAT').dt.start_time
+
+# Create the Pivot Table
+# Rows = Songs, Columns = Weeks, Values = Play Count
+final_report = df_2025.pivot_table(
+    index=['artist', 'track', 'track_full'],
+    columns='week',
+    aggfunc='size',
+    fill_value=0
+).reset_index()
+
+# Clean up Column Headers (Convert Timestamp to "Week X" labels)
+new_col_names = ['Artist', 'Track', 'Display Name']
+for i in range(1, len(final_report.columns) - 2):
+    new_col_names.append(f"Week {i}")
+
+final_report.columns = new_col_names
+
+# Define the filename
+output_file = 'Combined_Music_Report_2025.csv'
+
+# Save to CSV with UTF-8-SIG to ensure special characters (accents) are saved correctly
+final_report.to_csv(output_file, index=False, encoding='utf-8-sig')
+
+# Download the file
+files.download(output_file)
+
+print(f"✅ Process Complete! Your file '{output_file}' is downloading.")
+final_report.head()
